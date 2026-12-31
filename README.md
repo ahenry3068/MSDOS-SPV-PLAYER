@@ -7,7 +7,7 @@ MIT-0 licensed · by Anthony W. Henry
 |---|---|---|
 | [PLAYSPV](#playspv-ms-dos) | SPV VTYPE 86 / 88: VGA mode 13h, Mode X, 16 colour | 386 or better, VGA, Sound Blaster |
 | [PLAYVSPV](#playvspv-ms-dos-vesa) | SPV VTYPE 87: VESA 640 x 480 / 800 x 600, 256 colours | fast PC (P3 / P4 class), VESA BIOS 2.0, XMS, Sound Blaster |
-| [TPLAY](#tplay-tandy-1000) | TVD1: Tandy 1000 160 x 150, 16 colours | Tandy 1000 TX (or a 1000 with the 3 voice sound chip and video mode 8) |
+| [TPLAY](#tplay-tandy-1000) | TVD1: Tandy 1000 160 x 150 to 160 x 200, 16 colours | Tandy 1000 TX (or a 1000 with the 3 voice sound chip and video mode 8) |
 
 The Movie Maker embeds each player and writes it, with a `.BAT` that starts the movie, next to
 every video it makes for that machine, so a finished video plays on a real DOS machine, or in
@@ -187,8 +187,8 @@ whose CRT is patched (the stock one stops with "Runtime error 200" above about 2
 
 # TPLAY (Tandy 1000)
 
-**Plays TVD1 videos on a Tandy 1000 TX:** a 160 x 150 picture in 16 colours (a 16:9 band in video
-mode 8, double buffered on pages 7 and 6) with 4 bit sound on the SN76496's channel 0 volume
+**Plays TVD1 videos on a Tandy 1000 TX:** a picture band of 160 x 150 (16:9) up to the full
+160 x 200 screen in 16 colours (video mode 8, double buffered on pages 7 and 6) with 4 bit sound on the SN76496's channel 0 volume
 register. Made by the X16 Movie Maker's VGA / MS-DOS choice "Tandy 1000 TVD" (or by `tvdconv.py`).
 
 > **Status: EXPERIMENTAL (a prototype).** `TANDY/TPLAY.EXE` is built from `TANDY/TPLAY.PAS`.
@@ -200,14 +200,15 @@ register. Made by the X16 Movie Maker's VGA / MS-DOS choice "Tandy 1000 TVD" (or
 - A pre-roll of audio is queued before the first picture.
 - A record read too late has its picture skipped (only its audio is read), so the sound never
   waits for the disk.
-- The picture is drawn into the hidden page and flipped.
+- The picture is drawn into the hidden page and flipped. Where the band goes (its first screen
+  line and its lines) comes from the file header, so every height the Movie Maker writes
+  (150, 166, 178 or 200 lines) is shown in place. A header without a band is taken as the old
+  150 line band on lines 25-174; a band that would not fit the screen is refused.
 
 ## Requirements
 
 - A Tandy 1000 TX, or another Tandy 1000 with video mode 8 (160 x 200, 16 colours) and the
   3 voice sound chip at port C0h. Real mode, 286 code (`{$G+}`).
-- TPLAY shows the 150 line band of the TVD files the Movie Maker writes by default; a taller
-  picture needs a player that reads the band from the file header.
 - To build: Turbo Pascal 7.0.
 
 ## Usage

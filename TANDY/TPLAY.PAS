@@ -2,9 +2,11 @@
 { Turbo Pascal 7.0, real mode.  Copyright (c) 2026 Anthony W. Henry,   }
 { MIT No Attribution (MIT-0).                                          }
 {                                                                      }
-{ Plays a .TVD file (made by tvdconv.py): video mode 8, a 160 x 150    }
-{ 16:9 band, double buffered (pages 7 and 6); 4-bit sound on the       }
-{ SN76496's channel 0 volume register from the timer interrupt.        }
+{ Plays a .TVD file (made by the X16 Movie Maker or tvdconv.py): video }
+{ mode 8, the band the header gives (160 x 150 on lines 25-174, up to  }
+{ the full 160 x 200 screen), double buffered (pages 7 and 6); 4-bit   }
+{ sound on the SN76496's channel 0 volume register from the timer      }
+{ interrupt.                                                           }
 {                                                                      }
 { The audio is the clock: frame n is shown when n x samples-a-frame    }
 { samples have played. A record read too late has its picture skipped  }
@@ -23,8 +25,7 @@ const
   RingLen   = 8192;            { audio ring (a power of 2: AND 1FFFh)  }
   SndPort   = $C0;
   PitClock  = 1193182;
-  EvenOfs   = 13 * 80;
-  OddOfs    = $2000 + 12 * 80;
+  BankSize  = $2000;           { mode 8: even lines, then odd lines    }
 
 type
   THeader = record
@@ -58,6 +59,8 @@ var
   Crt0      : Byte;
   Shown, Dropped, Late : LongInt;
   Quit      : Boolean;
+  EvenOfs   : Word;            { where the band's even / odd screen    }
+  OddOfs    : Word;            { lines start in the page               }
 
 { ------------------------------------------------------------------ audio }
 
@@ -247,6 +250,26 @@ begin
      (Hdr.ABlock > 2048) or (Hdr.Half < 6000) then
   begin
     WriteLn(ParamStr(1), ' is not a TVD1 file');
+    Halt(1);
+  end;
+
+  { the band: its first screen line and its lines, from the header       }
+  { (a header without them is the old 160 x 150 band on lines 25-174).   }
+  { Each half of a record holds the rows on the even (then odd) screen   }
+  { lines: line Y is at (Y and 1) * 2000h + (Y div 2) * 80 in the page.  }
+  if Hdr.BandLines = 0 then
+  begin
+    Hdr.BandTop := 25; Hdr.BandLines := 150;
+  end;
+  EvenOfs := ((Hdr.BandTop + 1) div 2) * 80;
+  OddOfs := BankSize + (Hdr.BandTop div 2) * 80;
+  if (Hdr.BandTop + Hdr.BandLines > 200) or Odd(Hdr.BandLines) or
+     (Hdr.Half < (Hdr.BandLines div 2) * 80) or
+     (LongInt(EvenOfs) + Hdr.Half > BankSize) or
+     (LongInt(OddOfs) + Hdr.Half > 2 * BankSize) then
+  begin
+    WriteLn(ParamStr(1), ': the picture band (', Hdr.BandLines,
+            ' lines from line ', Hdr.BandTop, ') does not fit the screen');
     Halt(1);
   end;
 
