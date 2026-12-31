@@ -242,9 +242,15 @@ begin
   Reset(F, 1);
   if IOResult <> 0 then
   begin
-    WriteLn('Cannot open ', ParamStr(1));
-    Halt(1);
+    Assign(F, ParamStr(1)+'.TVD');
+    Reset(F,1);
+    if IOResult <> 0 then
+      begin
+       WriteLn('Cannot open ', ParamStr(1));
+       Halt(1);
+     end;
   end;
+
   BlockRead(F, Hdr, 512, Got);
   if (Got <> 512) or (Hdr.Magic <> 'TVD1') or (Hdr.SampPerFr > 2048) or
      (Hdr.ABlock > 2048) or (Hdr.Half < 6000) then
