@@ -1,6 +1,9 @@
-{ TPLAY.PAS - TVD video player for the Tandy 1000 TX (prototype)       }
+{ TPLAY-A.PAS - TVD video player for the Tandy 1000 TX                 }
 { Turbo Pascal 7.0, real mode.  Copyright (c) 2026 Anthony W. Henry,   }
 { MIT No Attribution (MIT-0).                                          }
+{                                                                      }
+{ TPLAY with its speed critical parts in assembler (UNTESTED: TPLAY.PAS }
+{ stays the player until this one is tried on the TX).                 }
 {                                                                      }
 { Plays a .TVD file (made by the X16 Movie Maker or tvdconv.py): video }
 { mode 8, the band the header gives (160 x 150 on lines 25-174, up to  }
@@ -12,9 +15,20 @@
 { samples have played. A record read too late has its picture skipped  }
 { (only its audio read), so the sound never waits for the disk.        }
 {                                                                      }
-{ Use:  TPLAY file.TVD        Esc stops.  A summary goes to TPLAY.TXT. }
+{ What is in assembler (as in the DOS player, PLAYSPV.PAS):            }
+{   - the BIOS and DOS calls made while playing: no Intr / Registers.  }
+{     The page flip is ONE int 10h (AX=0583h sets the CRT and the CPU  }
+{     page together) instead of two; the Esc test is int 16h directly. }
+{   - the reads: DOS read (int 21h, 3Fh) on the file's handle straight }
+{     into the audio buffer and the hidden page; a skipped picture is  }
+{     one relative DOS seek (4201h) instead of FilePos + Seek.         }
+{   - the sample count (32 bits from the interrupt's 16), the wait for }
+{     a frame's time, and the copy of a block into the audio ring.     }
+{ The timer interrupt was assembler already.                           }
+{                                                                      }
+{ Use:  TPLAY-A file[.TVD]    Esc stops.  A summary goes to TPLAY.TXT. }
 
-program TPlay;
+program TPlayA;
 
 {$G+}
 {$R-,S-,I-}
@@ -45,6 +59,7 @@ type
 var
   Hdr       : THeader;
   F         : file;
+  FH        : Word;            { F's DOS handle, for the assembler reads }
   Ring      : array[0..RingLen - 1] of Byte;   { OUT-ready sample bytes }
   PlayedLo  : Word;            { the interrupt's sample count (16 bits) }
   ChainCnt  : Word;
@@ -96,13 +111,33 @@ asm
   iret
 end;
 
-function Played: LongInt;      { samples played so far (32 bits) }
-var L: Word;
-begin
-  L := PlayedLo;
-  if L < LastLo then Inc(PlayedHi, 65536);
-  LastLo := L;
-  Played := PlayedHi + L;
+function Played: LongInt; assembler;
+{ samples played so far (32 bits): the interrupt's 16 bit count, plus  }
+{ 65536 each time it has wrapped since the last look.  PlayedLo is read }
+{ once (one MOV, so the interrupt can't split it).                      }
+asm
+  mov  ax, PlayedLo
+  cmp  ax, LastLo
+  jae  @same
+  inc  word ptr PlayedHi + 2         { wrapped: + 65536 }
+@same:
+  mov  LastLo, ax
+  mov  dx, word ptr PlayedHi + 2
+  add  ax, word ptr PlayedHi
+  adc  dx, 0                         { DX:AX = the 32 bit result }
+end;
+
+procedure WaitFor(Due: LongInt); assembler;
+{ until Played >= Due (the frame's time) }
+asm
+@again:
+  call Played                        { DX:AX }
+  cmp  dx, word ptr Due + 2
+  jl   @again
+  jg   @done
+  cmp  ax, word ptr Due
+  jb   @again
+@done:
 end;
 
 procedure AudioStart(Rate: Word);
@@ -135,90 +170,139 @@ begin
   Port[SndPort] := $DF; Port[SndPort] := $FF;
 end;
 
-procedure RingPut(var Src; N: Word);  { N samples into the ring }
-var
-  W, First : Word;
-  S        : array[0..2047] of Byte absolute Src;
-begin
-  W := Word(Written) and (RingLen - 1);
-  First := RingLen - W;
-  if First >= N then Move(S, Ring[W], N)
-  else
-  begin
-    Move(S, Ring[W], First);
-    Move(S[First], Ring[0], N - First);
-  end;
-  Inc(Written, N);
+procedure RingPut(N: Word); assembler;
+{ the first N bytes of ABuf into the ring at Written (wrapping), and    }
+{ Written + N.  DS is the data segment throughout.                      }
+asm
+  cld
+  mov  ax, ds
+  mov  es, ax
+  mov  di, word ptr Written
+  and  di, RingLen - 1
+  mov  bx, RingLen
+  sub  bx, di                        { room before the ring's end }
+  add  di, offset Ring
+  mov  si, offset ABuf
+  mov  cx, N
+  add  word ptr Written, cx
+  adc  word ptr Written + 2, 0
+  cmp  cx, bx
+  jbe  @last
+  push cx
+  mov  cx, bx
+  rep  movsb                         { up to the end ... }
+  pop  cx
+  sub  cx, bx
+  mov  di, offset Ring               { ... and the rest from the start }
+@last:
+  rep  movsb
+end;
+
+function DosRead(Sg, Ofs, N: Word): Boolean; assembler;
+{ N bytes from the file to Sg:Ofs (DOS 3Fh); True when all N came }
+asm
+  push ds
+  mov  bx, FH                        { (before DS changes) }
+  mov  cx, N
+  mov  dx, Ofs
+  mov  ax, Sg
+  mov  ds, ax
+  mov  ah, 3Fh
+  int  21h
+  pop  ds
+  jc   @bad
+  cmp  ax, N
+  jne  @bad
+  mov  al, 1
+  jmp  @out
+@bad:
+  xor  al, al
+@out:
+end;
+
+procedure DosSkip(N: Word); assembler;
+{ the file pointer N bytes on (DOS 4201h: from the current position) }
+asm
+  mov  bx, FH
+  xor  cx, cx
+  mov  dx, N
+  mov  ax, 4201h
+  int  21h
 end;
 
 function ReadAudio: Boolean;   { the next audio block into the ring }
-var Got: Word;
 begin
-  BlockRead(F, ABuf, Hdr.ABlock, Got);
-  ReadAudio := Got = Hdr.ABlock;
-  if Got = Hdr.ABlock then RingPut(ABuf, Hdr.SampPerFr);
+  ReadAudio := False;
+  if not DosRead(Seg(ABuf), Ofs(ABuf), Hdr.ABlock) then Exit;
+  RingPut(Hdr.SampPerFr);
+  ReadAudio := True;
 end;
 
 { ------------------------------------------------------------------ video }
 
-procedure SetMode(M: Byte);
-var R: Registers;
-begin
-  R.AH := 0; R.AL := M;
-  Intr($10, R);
+procedure SetMode(M: Byte); assembler;
+asm
+  push bp                            { (some BIOSes don't keep BP) }
+  xor  ah, ah
+  mov  al, M
+  int  10h
+  pop  bp
 end;
 
-procedure GetPages(var Crt, Cpu: Byte);
-var R: Registers;
-begin
-  R.AX := $0580;
-  Intr($10, R);
-  Crt := R.BH; Cpu := R.BL;
+procedure GetPages(var Crt, Cpu: Byte); assembler;
+asm
+  push bp
+  mov  ax, 0580h                     { Tandy: read the CRT / CPU pages }
+  int  10h
+  pop  bp
+  les  di, Crt
+  mov  es:[di], bh
+  les  di, Cpu
+  mov  es:[di], bl
 end;
 
-procedure SetCpuPage(P: Byte);
-var R: Registers;
-begin
-  R.AX := $0581; R.BL := P;
-  Intr($10, R);
-end;
-
-procedure SetCrtPage(P: Byte);
-var R: Registers;
-begin
-  R.AX := $0582; R.BH := P;
-  Intr($10, R);
+procedure SetCpuPage(P: Byte); assembler;
+asm
+  push bp
+  mov  bl, P
+  mov  ax, 0581h
+  int  10h
+  pop  bp
 end;
 
 function ReadVideo: Boolean;   { a frame's two halves into the hidden page }
-var Got: Word;
 begin
-  BlockRead(F, Mem[$B800:EvenOfs], Hdr.Half, Got);
-  if Got = Hdr.Half then
-    BlockRead(F, Mem[$B800:OddOfs], Hdr.Half, Got);
-  ReadVideo := Got = Hdr.Half;
+  ReadVideo := DosRead($B800, EvenOfs, Hdr.Half) and
+               DosRead($B800, OddOfs, Hdr.Half);
 end;
 
-procedure Flip;
-var T: Byte;
-begin
-  SetCrtPage(DrawPg);
-  T := ShowPg; ShowPg := DrawPg; DrawPg := T;
-  SetCpuPage(DrawPg);
+procedure Flip; assembler;
+{ show the page just drawn, draw into the other: ONE BIOS call }
+asm
+  mov  bh, DrawPg                    { the new CRT (shown) page }
+  mov  bl, ShowPg                    { the new CPU (drawing) page }
+  mov  ShowPg, bh
+  mov  DrawPg, bl
+  push bp
+  mov  ax, 0583h                     { Tandy: set the CRT and CPU pages }
+  int  10h
+  pop  bp
 end;
 
-function EscPressed: Boolean;
-var R: Registers;
-begin
-  EscPressed := False;
-  R.AH := 1;
-  Intr($16, R);
-  if (R.Flags and FZero) = 0 then
-  begin
-    R.AH := 0;
-    Intr($16, R);
-    EscPressed := R.AL = 27;
-  end;
+function EscPressed: Boolean; assembler;
+{ a key waiting? take it; True if it was Esc }
+asm
+  mov  ah, 1
+  int  16h
+  mov  al, 0                         { (MOV keeps the flags) }
+  jz   @out                          { no key }
+  xor  ah, ah
+  int  16h
+  cmp  al, 27
+  mov  al, 0
+  jne  @out
+  mov  al, 1
+@out:
 end;
 
 { ------------------------------------------------------------------ main }
@@ -235,7 +319,7 @@ var
 begin
   if ParamCount < 1 then
   begin
-    WriteLn('TPLAY file.TVD   (Esc stops)');
+    WriteLn('TPLAY-A file.TVD   (Esc stops)');
     Halt(1);
   end;
   Assign(F, ParamStr(1));
@@ -250,6 +334,7 @@ begin
        Halt(1);
      end;
   end;
+  FH := FileRec(F).Handle;
 
   BlockRead(F, Hdr, 512, Got);
   if (Got <> 512) or (Hdr.Magic <> 'TVD1') or (Hdr.SampPerFr > 2048) or
@@ -305,13 +390,13 @@ begin
     if Played > Due + Hdr.SampPerFr then
     begin
       { already past this frame's slot: its audio only, skip the picture }
-      Seek(F, FilePos(F) + 2 * LongInt(Hdr.Half));
+      DosSkip(2 * Hdr.Half);
       Inc(Dropped);
     end
     else
     begin
       if not ReadVideo then Break;
-      while Played < Due do ;          { its time }
+      WaitFor(Due);                    { its time }
       Flip;
       Inc(Shown);
     end;
@@ -322,7 +407,7 @@ begin
 
   { the last frames' sound: let the queued audio play out }
   if not Quit then
-    while Played < n * LongInt(Hdr.SampPerFr) do ;
+    WaitFor(n * LongInt(Hdr.SampPerFr));
   AudioStop;
   T1 := BiosTicks;
   SetMode(3);
@@ -335,7 +420,7 @@ begin
   Assign(Log, 'TPLAY.TXT');
   Append(Log);
   if IOResult <> 0 then Rewrite(Log);
-  WriteLn(Log, ParamStr(1), ': ', n, ' of ', Hdr.Frames, ' frames, ',
+  WriteLn(Log, ParamStr(1), ' (TPLAY-A): ', n, ' of ', Hdr.Frames, ' frames, ',
           Shown, ' shown, ', Dropped, ' dropped, audio late ', Late,
           ' times; ', S, ' frames/s shown (target ', Hdr.Fps, ')');
   Close(Log);

@@ -214,10 +214,10 @@ register. Made by the X16 Movie Maker's VGA / MS-DOS choice "Tandy 1000 TVD" (or
 ## Usage
 
 ```
-TPLAY file.TVD
+TPLAY file[.TVD]
 ```
 
-Esc stops. A summary (frames shown and skipped, frames a second) is written to `TPLAY.TXT`.
+The `.TVD` can be left off. Esc stops. A summary (frames shown and skipped, frames a second) is written to `TPLAY.TXT`.
 
 ## Building
 
@@ -225,8 +225,10 @@ Esc stops. A summary (frames shown and skipped, frames a second) is written to `
 
 | File | Purpose |
 |---|---|
-| `TANDY/TPLAY.PAS` | The Tandy 1000 player |
+| `TANDY/TPLAY.PAS` | The Tandy 1000 player: its BIOS / DOS calls, reads, timing and ring copy in assembler |
 | `TANDY/TPLAY.EXE` | The built player |
+| `TANDY/TPLAYPAS.PAS` | The same player all in Pascal (slower, about 0.3 frames a second less on the TX, but easier to read) |
+| `TANDY/TPLAYPAS.EXE` | It built |
 
 The TVD1 format is described in the X16 Movie Maker (`README-TANDY.md`, `TVD-WRITER.BM`).
 
@@ -240,6 +242,6 @@ The TVD1 format is described in the X16 Movie Maker (`README-TANDY.md`, `TVD-WRI
   in the file. It has been modified for this player.
 - `MODE_X.PAS`: by Anthony W. Henry, **MIT-0**.
 - `PLAYVSPV.PAS`, `XMS.PAS`, `VBE.PAS`: by Anthony W. Henry, **MIT-0**.
-- `TANDY/TPLAY.PAS`: by Anthony W. Henry, **MIT-0**.
+- `TANDY/TPLAY.PAS`, `TANDY/TPLAYPAS.PAS`: by Anthony W. Henry, **MIT-0**.
 
 Part of the X16 Movie Maker project; see the SPV video format specification there.
